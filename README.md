@@ -50,6 +50,7 @@ prometheus/         prometheus.yml、alert-rules.yml、alertmanager.yml
 clusters/lab/       Flux GitRepository / HelmRepository / HelmRelease / Kustomization
 k8s/                网关的 Deployment/Service/Secret 与 PrometheusRule
 scripts/            auto-heal.sh（白名单 + 前后校验 + 回滚）
+docs/runbook.md     部署、验收与常见告警处置
 docker-compose.yml  本地全栈
 ```
 
