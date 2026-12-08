@@ -1,0 +1,108 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: observability
+  namespace: flux-system
+spec:
+  interval: 1m
+  url: http://192.168.56.10/devops/observability-platform.git
+  ref:
+    branch: main
+  secretRef:
+    name: gitlab-repo
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: prometheus-community
+  namespace: flux-system
+spec:
+  interval: 30m
+  url: https://prometheus-community.github.io/helm-charts
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: observability-apps
+  namespace: flux-system
+spec:
+  interval: 1m
+  sourceRef:
+    kind: GitRepository
+    name: observability
+  path: ./k8s
+  prune: true
+  targetNamespace: observability
+  wait: true
+  timeout: 5m
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: kube-prometheus-stack
+  namespace: observability
+spec:
+  interval: 30m
+  timeout: 10m
+  chart:
+    spec:
+      chart: kube-prometheus-stack
+      version: "65.x"
+      sourceRef:
+        kind: HelmRepository
+        name: prometheus-community
+        namespace: flux-system
+  install:
+    crds: CreateReplace
+    createNamespace: true
+  upgrade:
+    crds: CreateReplace
+  values:
+    # 8G 节点：只留关键组件，3 天保留
+    kubeEtcd: {enabled: false}
+    kubeProxy: {enabled: false}
+    kubeControllerManager: {enabled: false}
+    kubeScheduler: {enabled: false}
+    grafana:
+      enabled: true
+      adminPassword: admin
+      resources:
+        requests: {cpu: 50m, memory: 96Mi}
+        limits: {cpu: 300m, memory: 256Mi}
+      ingress:
+        enabled: false
+    prometheus:
+      prometheusSpec:
+        retention: 3d
+        resources:
+          requests: {cpu: 100m, memory: 512Mi}
+          limits: {cpu: 1000m, memory: 1500Mi}
+        # 抓取所有带 release=kube-prometheus-stack 的 ServiceMonitor
+        serviceMonitorSelectorNilUsesHelmValues: false
+        podMonitorSelectorNilUsesHelmValues: false
+    alertmanager:
+      alertmanagerSpec:
+        resources:
+          requests: {cpu: 20m, memory: 64Mi}
+          limits: {cpu: 200m, memory: 128Mi}
+      config:
+        route:
+          receiver: alert-gateway
+          group_by: ["alertname", "instance", "severity"]
+          group_wait: 30s
+          group_interval: 5m
+          repeat_interval: 4h
+          routes:
+            - matchers: ['severity="critical"']
+              receiver: alert-gateway
+              group_wait: 10s
+              repeat_interval: 1h
+        receivers:
+          - name: alert-gateway
+            webhook_configs:
+              - url: http://alert-gateway.observability.svc.cluster.local:8080/webhook
+                send_resolved: true
+        inhibit_rules:
+          - source_matchers: ['severity="critical"']
+            target_matchers: ['severity="warning"']
+            equal: ["alertname", "instance"]

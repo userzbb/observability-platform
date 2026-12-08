@@ -1,0 +1,83 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: observability
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: alert-gateway-secret
+  namespace: observability
+type: Opaque
+stringData:
+  # 用 kubectl create secret 生成真实值，勿提交
+  DINGTALK_WEBHOOK: "https://oapi.dingtalk.com/robot/send?access_token=CHANGE_ME"
+  DINGTALK_SECRET: "SEC000"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alert-gateway
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: alert-gateway
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: alert-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: alert-gateway
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: /metrics
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: alert-gateway
+          image: registry.local/devops/alert-gateway:dev
+          ports:
+            - {name: http, containerPort: 8080}
+          env:
+            - {name: DEDUP_TTL, value: "300"}
+            - {name: DRY_RUN, value: "0"}
+            - name: DINGTALK_WEBHOOK
+              valueFrom:
+                secretKeyRef: {name: alert-gateway-secret, key: DINGTALK_WEBHOOK}
+            - name: DINGTALK_SECRET
+              valueFrom:
+                secretKeyRef: {name: alert-gateway-secret, key: DINGTALK_SECRET}
+          resources:
+            requests: {cpu: 20m, memory: 48Mi}
+            limits: {cpu: 200m, memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: alert-gateway
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: alert-gateway
+spec:
+  selector:
+    app.kubernetes.io/name: alert-gateway
+  ports:
+    - {name: http, port: 8080, targetPort: http}
