@@ -37,7 +37,7 @@ CI 在 GitHub，CD 在本地：Flux 的 `GitRepository` 直接指向公开仓库
 | 方式 | 适用 | 组件 |
 | --- | --- | --- |
 | `docker compose up` | 本地迭代网关与规则，不依赖集群 | Prometheus、Alertmanager、Grafana、Node Exporter、gateway |
-| Flux + K3s | 集群内实际运行，GitOps 管理 | kube-prometheus-stack 94.7.1（HelmRelease）+ 自研 gateway Deployment |
+| Flux + K3s | 集群内实际运行，GitOps 管理 | kube-prometheus-stack 94.7.1（HelmRelease）+ 自研 alert-gateway Deployment |
 
 ### 方式一：单机 5 个容器
 
