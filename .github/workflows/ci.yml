@@ -19,7 +19,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: install
-        run: pip install -r alert-gateway-py/requirements.txt
+        run: pip install -r alert-gateway-py/requirements.txt pyyaml
       - name: pytest
         run: cd alert-gateway-py && python -m pytest -q
       - name: promtool
