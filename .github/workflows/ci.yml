@@ -24,8 +24,8 @@ jobs:
         run: cd alert-gateway-py && python -m pytest -q
       - name: promtool
         run: |
-          docker run --rm -v "$PWD/prometheus:/p:ro" \
-            prom/prometheus:v3.16.0 promtool check rules /p/alert-rules.yml
+          docker run --rm --entrypoint promtool -v "$PWD/prometheus:/p:ro" \
+            prom/prometheus:v3.16.0 check rules /p/alert-rules.yml
       - name: yaml parse
         run: |
           python3 - <<'PY'
