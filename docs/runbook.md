@@ -60,44 +60,19 @@ kubectl -n flux-system wait --for=condition=available deploy --all --timeout=300
 
 ## 3. 准备 Git 源
 
-### lab：控制节点裸仓库
+### 当前：GitHub 公开仓库
 
-```bash
-sudo useradd -m -s /usr/bin/git-shell git
-sudo mkdir -p /srv/git/observability-platform.git
-sudo git init --bare /srv/git/observability-platform.git
-sudo chown -R git:git /srv/git
-
-sudo ssh-keygen -t ed25519 -f /etc/flux/obs-git-key -N ''
-sudo install -d -m 700 -o git -g git /home/git/.ssh
-sudo sh -c 'cat /etc/flux/obs-git-key.pub >> /home/git/.ssh/authorized_keys'
-sudo chown git:git /home/git/.ssh/authorized_keys
-
-ssh-keyscan -t ed25519 192.168.159.130 | sudo tee /etc/flux/known_hosts
-git push /srv/git/observability-platform.git main
-sudo chown -R git:git /srv/git/observability-platform.git
-```
-
-Flux 凭据（`identity` + `known_hosts` 两个 key）：
-
-```bash
-kubectl -n flux-system create secret generic obs-git-auth \
-  --from-file=identity=/etc/flux/obs-git-key \
-  --from-file=known_hosts=/etc/flux/known_hosts
-```
-
-`clusters/lab/observability.yaml` 中对应：
+`clusters/lab/observability.yaml` 直接引用：
 
 ```yaml
-url: ssh://git@192.168.159.130/srv/git/observability-platform.git
-secretRef: {name: obs-git-auth}
+url: https://github.com/userzbb/observability-platform.git
+ref: {branch: main}
 ```
 
-### 生产：GitLab / Gitea
+公开仓库不需要凭证。私有仓库时建 Secret（`identity` + `known_hosts` 或 `username` + `password`）并在
+`spec.secretRef` 引用；Kustomization/HelmRelease 不变。
 
-- 建 Deploy Token（只读仓库），`flux bootstrap gitlab --token-auth ...`；
-- 或沿用上面的 `GitRepository` 写法，把 URL/secret 换成 GitLab 的 HTTPS + token；
-- Flux 只需要读权限；写入由 CI/开发者完成。
+> 离线环境备选：控制节点 `git-shell` 裸仓库 + SSH key。命令可在 Git 历史里找到，当前 lab 已不用。
 
 ## 4. 部署监控栈与网关
 
@@ -198,7 +173,7 @@ kubectl -n observability get deploy alert-gateway
 
 ## 8. 生产运行方式（真实环境）
 
-1. **Git**：GitLab/Gitea，`flux bootstrap gitlab`；不要用控制节点裸仓库。
+1. **Git**：GitHub/GitLab/Gitea，私有仓库配 Deploy Key；生产用 `flux bootstrap`。
 2. **镜像**：CI push 到 Harbor/GitLab Registry，用不可变 tag（commit sha），`imagePullSecrets` 拉取；不要 `ctr import`。
 3. **密钥**：钉钉 webhook 用 External Secrets/Sealed Secrets 注入，禁止明文进 Git；`DRY_RUN` 必须为 0。
 4. **入口**：Grafana/Prometheus/Alertmanager 走 Ingress + TLS + SSO；不要长期依赖 `port-forward`。
@@ -224,6 +199,6 @@ kubectl -n observability get deploy alert-gateway
 - Prometheus/Alertmanager 用 emptyDir，Pod 重建丢 3 天数据。
 - Alertmanager 单副本，抑制/静默可用但无 HA。
 - 网关 2 副本 + 进程内去重，可能重复推送一次。
-- 本地裸仓库无备份、无权限分级，仅用于验证 GitOps 链路。
+- 公开仓库省了凭证，但生产应使用私有仓库 + Deploy Key/Token。
 - **`NodeClockNotSynchronising` 仍会触发（实测）**：VMware NAT 把 `ntp.aliyun.com` 解析到 `198.18.2.14`，chrony 能收到包（reach 177），但 source 一直是 `^-`，`chronyc tracking` 为 `Reference ID 0000 / Stratum 0`，offset 约 -3.4s；即使加 `maxdistance 16` + `makestep` 也未选中。生产应指向内网 NTP（如 `ntp.corp.local`）。这是真实环境告警，不是规则误报。
 - `DiskWillFillIn4Hours` 在实测中出现假阳性（16GiB 空闲仍触发），已加“根分区空闲 <15%”门槛并改用 6h 趋势窗口。

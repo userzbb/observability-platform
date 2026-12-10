@@ -24,11 +24,11 @@ flowchart LR
 
 | 主机 | 地址 | 角色 | 实测 |
 | --- | --- | --- | --- |
-| `ops-01` | 192.168.159.130 | Git 源（git-shell 裸仓库）、镜像构建、kubectl | 8C / 11G |
+| `ops-01` | 192.168.159.130 | 镜像构建、GitHub 推送、kubectl | 8C / 11G |
 | `k3s-master` | 192.168.159.131 | K3s server、Flux、监控栈 | 4C / 7G |
 | `k3s-worker` | 192.168.159.132 | K3s agent、业务 Pod | 4C / 7G |
 
-没有 GitLab：Flux 的 `GitRepository` 指向控制节点上的裸仓库（`ssh://git@192.168.159.130/srv/git/observability-platform.git`）。迁移到 GitLab 时只改 `clusters/lab/observability.yaml` 里的 `url` 与 `secretRef`。
+CI 在 GitHub，CD 在本地：Flux 的 `GitRepository` 直接指向公开仓库 `https://github.com/userzbb/observability-platform.git`。私有仓库再加 `secretRef`。
 
 没有钉钉机器人：网关以 `DRY_RUN=1` 运行，告警只写日志并通过 `/metrics` 计数，验证链路不需要外部凭证。
 
@@ -59,10 +59,7 @@ open http://localhost:9093  # Alertmanager
 kubectl apply -f https://github.com/fluxcd/flux2/releases/latest/download/install.yaml
 kubectl -n flux-system wait --for=condition=available deploy --all --timeout=300s
 
-# 3. 给 Flux 一个能读裸仓库的 SSH 凭证（见下方“Git 源”）
-kubectl -n flux-system create secret generic obs-git-auth \
-  --from-file=identity=/etc/flux/obs-git-key \
-  --from-file=known_hosts=/etc/flux/known_hosts
+# 3. 公开仓库不需要凭证；私有仓库才建 obs-git-auth
 
 # 4. 声明监控栈与网关
 kubectl create namespace observability --dry-run=client -o yaml | kubectl apply -f -
@@ -79,29 +76,15 @@ kubectl -n observability port-forward svc/kube-prometheus-stack-grafana 3000:80 
 open http://localhost:9090/targets   # 确认 node-exporter / kube-state-metrics / alert-gateway 都是 UP
 ```
 
-## Git 源（lab 变通）
+## Git 源（当前：GitHub）
 
-目标机没有 GitLab，但 Flux 需要一个 Git URL。lab 用控制节点已有的 sshd + `git-shell`：
+CI 在 GitHub，CD 在本地：`clusters/lab/observability.yaml` 的 `GitRepository` 直接指向公开仓库
+`https://github.com/userzbb/observability-platform.git`，1 分钟拉一次。
 
-```bash
-sudo useradd -m -s /usr/bin/git-shell git
-sudo mkdir -p /srv/git/observability-platform.git
-sudo git init --bare /srv/git/observability-platform.git
-sudo chown -R git:git /srv/git
+私有仓库时，建一个含 `identity` + `known_hosts`（SSH）或 `username` + `password`（HTTPS）的 Secret，
+并在 `spec.secretRef` 引用；Kustomization 与 HelmRelease 不用改。
 
-sudo ssh-keygen -t ed25519 -f /etc/flux/obs-git-key -N ''
-sudo install -d -m 700 -o git -g git /home/git/.ssh
-sudo sh -c 'cat /etc/flux/obs-git-key.pub >> /home/git/.ssh/authorized_keys'
-sudo chown git:git /home/git/.ssh/authorized_keys
-
-ssh-keyscan -t ed25519 192.168.159.130 | sudo tee /etc/flux/known_hosts
-
-# 把本仓库推到裸仓库（之后改清单 → push → Flux 1 分钟内收敛）
-git push /srv/git/observability-platform.git main
-sudo chown -R git:git /srv/git/observability-platform.git
-```
-
-生产直接换成 GitLab/Gitea 的仓库地址和 Deploy Token，其他对象不变。
+> 早先没有 GitLab 时用过控制节点裸仓库，现在已切回 GitHub；那段只作为离线环境的备选。
 
 ## 目录
 

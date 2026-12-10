@@ -12,7 +12,7 @@
 | alert-gateway | `k8s/gateway.yaml`（Flux 同步） | 去重、格式化、钉钉投递、自身指标 | 128M / 200m |
 | Flux | `flux-system` | GitRepository → Kustomization → HelmRelease | 约 250M |
 
-没有 GitLab：`GitRepository` 指向控制节点 `.130` 上的裸仓库（`ssh://git@192.168.159.130/srv/git/observability-platform.git`）。生产换成 GitLab 只改 URL 与 secret。
+CI 在 GitHub，CD 在本地：`GitRepository` 指向 `https://github.com/userzbb/observability-platform.git`；私有仓库/换 GitLab 只改 URL 与 secret。
 
 ## 抓取路径
 
