@@ -5,13 +5,11 @@ metadata:
   namespace: flux-system
 spec:
   interval: 1m
-  # 本 lab 没有 GitLab：控制节点 .130 用 git-shell + 裸仓库充当 Git 源。
-  # 迁移到 GitLab 时只改 url 和 secretRef，Kustomization/HelmRelease 不动。
-  url: ssh://git@192.168.159.130/srv/git/observability-platform.git
+  # CI 在 GitHub，CD 在本地：Flux 直接拉 GitHub 公开仓库。
+  # 换 GitLab 时只改 url 与 secretRef。
+  url: https://github.com/userzbb/observability-platform.git
   ref:
     branch: main
-  secretRef:
-    name: obs-git-auth
 ---
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: HelmRepository
