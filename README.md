@@ -98,6 +98,16 @@ docs/               architecture.md、runbook.md（部署与实测）
 docker-compose.yml  本地全栈
 ```
 
+## CI 实测（2026-12-10）
+
+| job | 结果 |
+| --- | --- |
+| `test` | 6 个 pytest 通过；`promtool` 校验 9 条规则；YAML 解析通过 |
+| `image` | 构建并推送 `ghcr.io/userzbb/observability-platform/alert-gateway:<sha>` 与 `:latest` |
+
+工作流：`.github/workflows/ci.yml`。集群当前仍用本地导入的 `registry.local/...:v2`（见 runbook），
+生产应改成 GHCR 镜像 + `imagePullSecrets`。
+
 ## 网关为什么自己写
 
 现成的 alertmanager-webhook-dingtalk 也能用，但我想控制三件事：

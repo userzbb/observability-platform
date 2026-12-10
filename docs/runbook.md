@@ -105,6 +105,12 @@ kustomization/observability-apps   Ready  Applied revision: main@sha1:<commit>
 
 ## 5. 验证告警链路
 
+### 5.0 CI 实测（2026-12-10）
+
+GitHub Actions `test` job：pytest 6 passed、promtool 9 rules、YAML 解析通过；
+`image` job：构建并推送 `ghcr.io/userzbb/observability-platform/alert-gateway:<sha>`。
+集群仍用本地 `registry.local/...:v2`，生产切 GHCR + imagePullSecret。
+
 ### 5.1 Alertmanager → gateway
 
 ```bash
