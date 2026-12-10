@@ -10,7 +10,8 @@ metadata:
   namespace: observability
 type: Opaque
 stringData:
-  # 用 kubectl create secret 生成真实值，勿提交
+  # 真实机器人地址不要进 Git：用 ExternalSecret/SealedSecret 或 kubectl create secret 覆盖。
+  # DRY_RUN=1 时这两个值不会被使用。
   DINGTALK_WEBHOOK: "https://oapi.dingtalk.com/robot/send?access_token=CHANGE_ME"
   DINGTALK_SECRET: "SEC000"
 ---
@@ -30,23 +31,23 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: alert-gateway
-      annotations:
-        prometheus.io/scrape: "true"
-        prometheus.io/port: "8080"
-        prometheus.io/path: /metrics
     spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
+        fsGroup: 10001
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: alert-gateway
-          image: registry.local/devops/alert-gateway:dev
+          image: registry.local/devops/alert-gateway:v2
+          # 本 lab 用 docker save + k3s ctr images import 注入镜像
+          imagePullPolicy: IfNotPresent
           ports:
             - {name: http, containerPort: 8080}
           env:
             - {name: DEDUP_TTL, value: "300"}
-            - {name: DRY_RUN, value: "0"}
+            # 没有钉钉机器人时保持 1：告警只写日志，/readyz 仍返回 200
+            - {name: DRY_RUN, value: "1"}
             - name: DINGTALK_WEBHOOK
               valueFrom:
                 secretKeyRef: {name: alert-gateway-secret, key: DINGTALK_WEBHOOK}
@@ -60,6 +61,9 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: {drop: ["ALL"]}
+          # gunicorn 的 worker heartbeat 要写 /tmp；只读根文件系统下必须单独挂
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
           readinessProbe:
             httpGet: {path: /readyz, port: http}
             initialDelaySeconds: 3
@@ -68,6 +72,9 @@ spec:
             httpGet: {path: /healthz, port: http}
             initialDelaySeconds: 10
             periodSeconds: 10
+      volumes:
+        - name: tmp
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service
@@ -81,3 +88,130 @@ spec:
     app.kubernetes.io/name: alert-gateway
   ports:
     - {name: http, port: 8080, targetPort: http}
+---
+# Prometheus Operator 默认只选带 release 标签的 ServiceMonitor；
+# HelmRelease 里把 serviceMonitorSelectorNilUsesHelmValues 设成 false，所以这里不用额外标签。
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: alert-gateway
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: alert-gateway
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: alert-gateway
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s
+---
+# 与 prometheus/alert-rules.yml 同源：那份给 docker compose 用，这份给 K8s 用。
+# job 用 =~"node|node-exporter" 兼容两种部署方式。
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: lab-alert-rules
+  namespace: observability
+spec:
+  groups:
+    - name: lab-node.rules
+      rules:
+        - alert: NodeDown
+          expr: up{job=~"node|node-exporter"} == 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "节点 {{ $labels.instance }} 不可达"
+            description: "Node Exporter 已 1 分钟无法抓取，检查网络与 kubelet。"
+
+        - alert: HighCPU
+          expr: 100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 85
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "CPU 使用率 {{ printf \"%.1f\" $value }}% 超过 85%"
+            description: "{{ $labels.instance }} 持续 5 分钟高负载，先看 top 与 Pod requests。"
+
+        - alert: HighMemory
+          expr: (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100 > 90
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "内存使用率 {{ printf \"%.1f\" $value }}%"
+            description: "{{ $labels.instance }} 内存水位过高，检查是否有 Pod OOMKilled。"
+
+        - alert: DiskWillFillIn4Hours
+          # 只在磁盘已经低于 15% 时才相信 4 小时预测；
+          # 否则刚启动/拉镜像的短窗口趋势会误报（实测 16GiB 空闲仍触发）
+          expr: |
+            predict_linear(node_filesystem_avail_bytes{mountpoint="/"}[6h], 4 * 3600) < 0
+            and (node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}) < 0.15
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: "根分区预计 4 小时内写满"
+            description: "{{ $labels.instance }} 可写空间下降过快，先查 /var/log 与镜像层。"
+
+    - name: lab-kubernetes.rules
+      rules:
+        - alert: PodCrashLooping
+          expr: increase(kube_pod_container_status_restarts_total[10m]) > 3
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} 反复重启"
+            description: "10 分钟内重启超过 3 次，看 kubectl logs --previous。"
+
+        - alert: PodNotReady
+          # 只统计仍处于 Pending/Running/Unknown 的 Pod；
+          # 已 Succeeded 的 Job Pod 会保留 Ready=false，不能算未就绪
+          expr: |
+            kube_pod_status_ready{condition="false"} == 1
+            and on(namespace, pod)
+            kube_pod_status_phase{phase=~"Pending|Running|Unknown"} == 1
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} 未就绪"
+            description: "检查 readinessProbe 与依赖服务。"
+
+        - alert: DeploymentReplicasMismatch
+          expr: kube_deployment_spec_replicas != kube_deployment_status_replicas_available
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.namespace }}/{{ $labels.deployment }} 副本数不一致"
+
+    - name: lab-app.rules
+      rules:
+        # 上游 vote/result 镜像没有 /metrics，不能用 votes_requeued_total 这类不存在的指标。
+        # 用 kube-state-metrics 判断“部署是否真的没有可用副本”。
+        - alert: DeploymentUnavailable
+          expr: |
+            kube_deployment_status_replicas_available{namespace="voting"} == 0
+            and on(namespace, deployment)
+            kube_deployment_spec_replicas{namespace="voting"} > 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "{{ $labels.namespace }}/{{ $labels.deployment }} 没有可用副本"
+            description: "业务不可用，先看 Service 端点与 Pod 事件。"
+
+        - alert: PodOOMKilled
+          expr: increase(kube_pod_container_status_last_terminated_reason{reason="OOMKilled"}[10m]) > 0
+          for: 0m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} 被 OOMKilled"
+            description: "提高 memory limit 或修内存泄漏，先看 kubectl describe pod 的 Last State。"

@@ -24,4 +24,5 @@ COPY app.py .
 RUN useradd --system --uid 10001 --shell /usr/sbin/nologin appuser
 USER 10001
 EXPOSE 8080
-CMD ["gunicorn", "--bind", "0.0.0.0:8080", "--workers", "2", "--threads", "4", "app:app"]
+# 单 worker + 多线程：去重和计数器是进程内状态，多 worker 会各算各的
+CMD ["gunicorn", "--bind", "0.0.0.0:8080", "--workers", "1", "--threads", "8", "app:app"]

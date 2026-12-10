@@ -1,8 +1,9 @@
 groups:
-  - name: node.rules
+  - name: lab-node.rules
     rules:
       - alert: NodeDown
-        expr: up{job="node"} == 0
+        # compose 里的 job 是 node；kube-prometheus-stack 里是 node-exporter
+        expr: up{job=~"node|node-exporter"} == 0
         for: 1m
         labels:
           severity: critical
@@ -29,7 +30,11 @@ groups:
           description: "{{ $labels.instance }} 内存水位过高，检查是否有 Pod OOMKilled。"
 
       - alert: DiskWillFillIn4Hours
-        expr: predict_linear(node_filesystem_avail_bytes{mountpoint="/"}[1h], 4 * 3600) < 0
+        # 只在磁盘已经低于 15% 时才相信 4 小时预测；
+        # 否则刚启动/拉镜像的短窗口趋势会误报（实测 16GiB 空闲仍触发）
+        expr: |
+          predict_linear(node_filesystem_avail_bytes{mountpoint="/"}[6h], 4 * 3600) < 0
+          and (node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}) < 0.15
         for: 10m
         labels:
           severity: critical
@@ -37,7 +42,7 @@ groups:
           summary: "根分区预计 4 小时内写满"
           description: "{{ $labels.instance }} 可写空间下降过快，先查 /var/log 与镜像层。"
 
-  - name: kubernetes.rules
+  - name: lab-kubernetes.rules
     rules:
       - alert: PodCrashLooping
         expr: increase(kube_pod_container_status_restarts_total[10m]) > 3
@@ -49,7 +54,12 @@ groups:
           description: "10 分钟内重启超过 3 次，看 kubectl logs --previous。"
 
       - alert: PodNotReady
-        expr: kube_pod_status_ready{condition="true"} == 0
+        # 只统计仍处于 Pending/Running/Unknown 的 Pod；
+        # 已 Succeeded 的 Job Pod 会保留 Ready=false，不能算未就绪
+        expr: |
+          kube_pod_status_ready{condition="false"} == 1
+          and on(namespace, pod)
+          kube_pod_status_phase{phase=~"Pending|Running|Unknown"} == 1
         for: 5m
         labels:
           severity: warning
@@ -65,22 +75,27 @@ groups:
         annotations:
           summary: "{{ $labels.namespace }}/{{ $labels.deployment }} 副本数不一致"
 
-  - name: app.rules
+  - name: lab-app.rules
     rules:
-      - alert: ResultServiceDown
-        expr: up{job="kubernetes-pods", pod=~"result.*"} == 0
-        for: 2m
+      # 上游 vote/result 镜像没有 /metrics，不能用 votes_requeued_total 这类不存在的指标。
+      # 用 kube-state-metrics 判断“部署是否真的没有可用副本”。
+      - alert: DeploymentUnavailable
+        expr: |
+          kube_deployment_status_replicas_available{namespace="voting"} == 0
+          and on(namespace, deployment)
+          kube_deployment_spec_replicas{namespace="voting"} > 0
+        for: 5m
         labels:
           severity: critical
         annotations:
-          summary: "result 服务抓取失败"
+          summary: "{{ $labels.namespace }}/{{ $labels.deployment }} 没有可用副本"
           description: "业务不可用，先看 Service 端点与 Pod 事件。"
 
-      - alert: VoteRequeueGrowing
-        expr: rate(votes_requeued_total[5m]) > 0.1
-        for: 5m
+      - alert: PodOOMKilled
+        expr: increase(kube_pod_container_status_last_terminated_reason{reason="OOMKilled"}[10m]) > 0
+        for: 0m
         labels:
           severity: warning
         annotations:
-          summary: "投票消息持续重入队"
-          description: "PostgreSQL 写入不稳定或连接池耗尽，检查 pg 连接数与慢查询。"
+          summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} 被 OOMKilled"
+          description: "提高 memory limit 或修内存泄漏，先看 kubectl describe pod 的 Last State。"

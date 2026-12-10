@@ -5,11 +5,13 @@ metadata:
   namespace: flux-system
 spec:
   interval: 1m
-  url: http://192.168.56.10/devops/observability-platform.git
+  # 本 lab 没有 GitLab：控制节点 .130 用 git-shell + 裸仓库充当 Git 源。
+  # 迁移到 GitLab 时只改 url 和 secretRef，Kustomization/HelmRelease 不动。
+  url: ssh://git@192.168.159.130/srv/git/observability-platform.git
   ref:
     branch: main
   secretRef:
-    name: gitlab-repo
+    name: obs-git-auth
 ---
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: HelmRepository
@@ -47,7 +49,8 @@ spec:
   chart:
     spec:
       chart: kube-prometheus-stack
-      version: "65.x"
+      # 2026-12 最新稳定；K3s v1.37 上带 CRD 的 chart 必须用新版
+      version: "94.7.1"
       sourceRef:
         kind: HelmRepository
         name: prometheus-community
@@ -58,7 +61,7 @@ spec:
   upgrade:
     crds: CreateReplace
   values:
-    # 8G 节点：只留关键组件，3 天保留
+    # 7G 节点：只留能反映本 lab 真实状态的组件，3 天保留
     kubeEtcd: {enabled: false}
     kubeProxy: {enabled: false}
     kubeControllerManager: {enabled: false}
@@ -71,21 +74,26 @@ spec:
         limits: {cpu: 300m, memory: 256Mi}
       ingress:
         enabled: false
+      persistence:
+        enabled: false
     prometheus:
       prometheusSpec:
         retention: 3d
         resources:
-          requests: {cpu: 100m, memory: 512Mi}
-          limits: {cpu: 1000m, memory: 1500Mi}
-        # 抓取所有带 release=kube-prometheus-stack 的 ServiceMonitor
+          requests: {cpu: 100m, memory: 384Mi}
+          limits: {cpu: 1000m, memory: 1200Mi}
+        # k8s/ 里的 ServiceMonitor / PrometheusRule 不带 release 标签，也要被选中
         serviceMonitorSelectorNilUsesHelmValues: false
         podMonitorSelectorNilUsesHelmValues: false
+        ruleSelectorNilUsesHelmValues: false
     alertmanager:
       alertmanagerSpec:
         resources:
           requests: {cpu: 20m, memory: 64Mi}
           limits: {cpu: 200m, memory: 128Mi}
       config:
+        global:
+          resolve_timeout: 5m
         route:
           receiver: alert-gateway
           group_by: ["alertname", "instance", "severity"]
@@ -97,11 +105,15 @@ spec:
               receiver: alert-gateway
               group_wait: 10s
               repeat_interval: 1h
+            - matchers: ['severity="info"']
+              receiver: "null"
         receivers:
           - name: alert-gateway
             webhook_configs:
               - url: http://alert-gateway.observability.svc.cluster.local:8080/webhook
                 send_resolved: true
+                max_alerts: 20
+          - name: "null"
         inhibit_rules:
           - source_matchers: ['severity="critical"']
             target_matchers: ['severity="warning"']
